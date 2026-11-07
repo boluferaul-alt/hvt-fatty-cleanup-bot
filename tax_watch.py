@@ -654,6 +654,12 @@ def process(client, lead, stage_name, lookback, dry_run, cache, posted, today_st
     if only and row["county"] not in only:
         row["skipped"] = True
         return row
+    # On Render, the counties whose tax sites block servers are left to the laptop task
+    # (Raul 10/24/26). Hitting them from Render only burned ~2 min of 403 retries per lead
+    # (11/7/26 run took 4h+). An explicit --counties list overrides this.
+    if not only and os.getenv("RENDER") and row["county"] in LAPTOP_ONLY_COUNTIES:
+        row["skipped"] = True
+        return row
 
     adapter = get_adapter(parsed.county)
     if adapter is None:
@@ -745,6 +751,11 @@ def process(client, lead, stage_name, lookback, dry_run, cache, posted, today_st
         row["reason"] = "live data OK but posting the note to the CRM failed"
     return row
 
+
+# Tax sites that refuse Render's servers (Cloudflare 403) but answer Raul's laptop. The
+# laptop task "Tax watch: Liberty + Brazoria + Andrews" covers these every Saturday.
+LAPTOP_ONLY_COUNTIES = {c.strip().upper() for c in os.getenv(
+    "LAPTOP_ONLY_COUNTIES", "LIBERTY,BRAZORIA,ANDREWS").split(",") if c.strip()}
 
 CRM_URL = os.getenv("CRM_URL", "https://dirty-deed-db.onrender.com").rstrip("/")
 # NEVER LOFTY (Raul 2026-10-21): "from now on and forever ... never put Lofty. We don't have Lofty
