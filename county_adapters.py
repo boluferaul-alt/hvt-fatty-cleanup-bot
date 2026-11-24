@@ -164,6 +164,20 @@ _BOILERPLATE = re.compile(
 _NO_LAWSUIT = {"", "none", "n/a", "na", "no", "no active lawsuits"}
 
 
+def _street_key(address: str) -> str:
+    """"719 CLEO" out of "719 CLEO ST FRESNO, TX 77545".
+
+    ACT's address search is "contains these words", so a note address with the
+    city glued on ("719 CLEO ST FRESNO") matches nothing. On 11/24/26 that sent
+    a Fort Bend lead (Sam Mills, 719 Cleo St) past the address search to a
+    researcher Property Id that belonged to another parcel, and the bot read a
+    stranger's $6,336.47 instead of the county's $13,309.85 on 719 Cleo.
+    """
+    s = re.sub(r",.*$", "", (address or "").upper()).strip()
+    m = re.match(r"(\d+)\s+((?:[NSEW]\s+)?[A-Z0-9]+)", s)
+    return f"{m.group(1)} {m.group(2)}" if m else ""
+
+
 def _clean_lawsuit(value: str) -> str:
     """The lawsuit reference alone, or "" when the county says there is none.
 
@@ -243,8 +257,16 @@ class ACTAdapter:
             crit, by = owner, self.SEARCH_BY["owner"]
         elif address:
             crit, by = address, self.SEARCH_BY["address"]
+            out = self._showlist(crit, by)
+            key = _street_key(address)
+            if not out and key and key != crit.strip().upper():
+                out = self._showlist(key, by)
+            return out
         else:
             return []
+        return self._showlist(crit, by)
+
+    def _showlist(self, crit: str, by: str) -> list[dict]:
         r = self.s.post(f"{self.base}/showlist.jsp",
                         data={"criteria": crit, "searchby": by,
                               "subcriteria": "", "submit": "Search"}, timeout=30)
@@ -489,7 +511,11 @@ class ElPasoACTAdapter(ACTAdapter):
         if owner:
             return self._search("3", owner)
         if address:
-            return self._search("6", address)
+            out = self._search("6", address)
+            key = _street_key(address)
+            if not out and key and key != address.strip().upper():
+                out = self._search("6", key)
+            return out
         return []
 
     def lookup(self, account: str) -> TaxStatus:
@@ -687,6 +713,8 @@ class CaldwellCADAdapter:
     GIS = ("https://services.arcgis.com/rVxY74DxxIDrDbc0/ArcGIS/rest/services/"
            "CaldwellCADWebService/FeatureServer/0/query")
     BASE = "https://esearch.caldwellcad.org"
+    TIMEOUT = 30     # Taylor's eSearch takes 30-60s per page; it raises this
+    TRIES = 1
 
     def __init__(self, county: str = "CALDWELL", slug=None, session: Optional[requests.Session] = None):
         self.county = county
@@ -733,12 +761,19 @@ class CaldwellCADAdapter:
         st = TaxStatus(county=self.county, account=str(account), payments_available=False,
                        source_name="County Appraisal District tax roll")
         st.source_url = f"{self.BASE}/Property/View/{account}"
-        try:
-            r = self.s.get(st.source_url, timeout=30)
-            time.sleep(REQUEST_DELAY_SEC)
-        except requests.RequestException as e:
-            st.error = f"detail request failed: {type(e).__name__}"
+        r = None
+        for attempt in range(self.TRIES):
+            try:
+                r = self.s.get(st.source_url, timeout=self.TIMEOUT)
+                time.sleep(REQUEST_DELAY_SEC)
+                break
+            except requests.RequestException as e:
+                st.error = f"detail request failed: {type(e).__name__}"
+                if attempt + 1 < self.TRIES:
+                    time.sleep(10)
+        if r is None:
             return st
+        st.error = None
         if r.status_code != 200:
             st.error = f"detail HTTP {r.status_code}"
             return st
@@ -817,7 +852,9 @@ class TylerProxyTAdapter:
        caller disambiguates by address and silently locks onto a stranger's
        parcel, which is worse than blocking.
 
-    2. PAYMENT HISTORY IS NOT AVAILABLE over plain HTTP. The "Payment History"
+    2. (Superseded 11/24/26: the detail page now serves the Payment History
+       table in its HTML, read by _read_payments.) Originally: PAYMENT
+       HISTORY WAS NOT AVAILABLE over plain HTTP. The "Payment History"
        tab is populated by a POST to /ProxyT/tax/AccountSummary that returns 500
        to an unprimed session. So `payments_available=False`, same honest mode
        as Caldwell: we publish the live balance and say nothing about payments,
@@ -963,7 +1000,31 @@ class TylerProxyTAdapter:
             st.site_address = ms.group(1).strip()[:120]
         st.verified = True
         st.verified_at = datetime.now(timezone.utc).isoformat()
+        self._read_payments(st, r.text)
         return st
+
+    PAYER_UNKNOWN = "payer not published"
+
+    def _read_payments(self, st: TaxStatus, page: str) -> None:
+        """Dated receipts from the Payment History tab, when the page serves it.
+
+        Audit 11/24/26: San Jacinto now serves this tab in the HTML exactly like
+        Waller (gotcha 2 above no longer holds), so the bot was skipping
+        published payments, e.g. a $185/month plan on R77712. Payer names are
+        not published, only date, amount and tax year.
+        """
+        st.payments_available = "divPaymentHistory" in page
+        m = re.search(r'(?s)id="tblPaymentHistoryData".*?</table>', page)
+        for row in re.findall(r"(?s)<tr[^>]*>(.*?)</tr>", m.group(0) if m else ""):
+            cells = [_txt(c) for c in re.findall(r"(?s)<td[^>]*>(.*?)</td>", row)]
+            # [tax year, transaction date, effective date, amount, receipt]
+            d = re.match(r"^(\d{1,2})-(\d{1,2})-(\d{4})$", cells[1]) if len(cells) >= 4 else None
+            amt = _money(cells[3]) if d else None
+            if amt is None:
+                continue
+            st.payments.append(Payment(date=f"{d[3]}-{int(d[1]):02d}-{int(d[2]):02d}", amount=amt,
+                                       tax_year=cells[0], kind="Payment",
+                                       payer=self.PAYER_UNKNOWN))
 
 
 class WallerTylerAdapter(TylerProxyTAdapter):
@@ -996,19 +1057,7 @@ class WallerTylerAdapter(TylerProxyTAdapter):
             return st
         st.source_name = ("County Tax Office (does not include Waller ISD or City of "
                           "Prairie View taxes, billed separately)")
-        page = getattr(self, "last_html", "")
-        st.payments_available = "divPaymentHistory" in page
-        m = re.search(r'(?s)id="tblPaymentHistoryData".*?</table>', page)
-        for row in re.findall(r"(?s)<tr[^>]*>(.*?)</tr>", m.group(0) if m else ""):
-            cells = [_txt(c) for c in re.findall(r"(?s)<td[^>]*>(.*?)</td>", row)]
-            # [tax year, transaction date, effective date, amount, receipt]
-            d = re.match(r"^(\d{1,2})-(\d{1,2})-(\d{4})$", cells[1]) if len(cells) >= 4 else None
-            amt = _money(cells[3]) if d else None
-            if amt is None:
-                continue
-            st.payments.append(Payment(date=f"{d[3]}-{int(d[1]):02d}-{int(d[2]):02d}", amount=amt,
-                                       tax_year=cells[0], kind="Payment",
-                                       payer=self.PAYER_UNKNOWN))
+        # Receipts are read by TylerProxyTAdapter._read_payments.
         return st
 
 

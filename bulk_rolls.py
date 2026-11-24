@@ -461,9 +461,135 @@ class TaylorRollAdapter(_BulkAdapter):
 # CAMERON moved to a live lookup 2026-09-19 (cameron_live.py): the roll is
 # keyed on the 16-digit tax account but notes carry the CAD Property Id, so
 # every Cameron lead missed. The roll adapter stays for reference only.
+
+
+class TaylorCADLiveAdapter(ca.CaldwellCADAdapter):
+    """TAYLOR, live (audit 11/24/26). The roll file above was posted as the
+    balance, but it is BASE TAX ONLY and months old: on 11/24 lead 25396 (prop
+    59624) read $17,400.25 from the 8/12 roll while Taylor CAD's own tax table
+    said $42,662.06 due today (base + penalty/interest + attorney fees, net of
+    payments). The reCAPTCHA sits on the eSearch SEARCH page only; the
+    property page /Property/View/<prop_id> is plain HTTP, the same BIS table
+    Caldwell has. It is slow (30-60s), hence the long timeout and a retry.
+
+    The roll is still used to turn an owner name into a prop_id, and for the
+    tax-suit cause number, which the property page does not show.
+    """
+
+    BASE = "https://esearch.taylor-cad.org"
+    TIMEOUT = 90
+    TRIES = 2
+    _down = 0    # consecutive failed page loads this run
+
+    def __init__(self, county: str = "TAYLOR", slug=None, session=None):
+        super().__init__(county, self.BASE, session=session)
+
+    def find_account(self, *, owner: str = "", address: str = "") -> list[dict]:
+        return TaylorRollAdapter("TAYLOR").find_account(owner=owner, address=address)
+
+    def lookup(self, account: str) -> TaxStatus:
+        acct = re.sub(r"\D", "", str(account or "")).lstrip("0")
+        if not acct:
+            return TaxStatus(county=self.county, account=str(account),
+                             payments_available=False,
+                             error=f"'{account}' is not a Taylor CAD property id")
+        if TaylorCADLiveAdapter._down >= 3:
+            # Three timeouts in a row: the site is down. Block the rest fast
+            # instead of spending 3 minutes of retries on every Taylor lead.
+            return TaxStatus(county=self.county, account=acct, payments_available=False,
+                             error="Taylor CAD tax site not answering this run")
+        st = super().lookup(acct)
+        down = "request failed" in (st.error or "")
+        TaylorCADLiveAdapter._down = TaylorCADLiveAdapter._down + 1 if down else 0
+        if st.verified:
+            TaylorRollAdapter("TAYLOR")          # loads the roll once per run
+            row = (TaylorRollAdapter._cache or {}).get(acct) or {}
+            if row.get("lawsuit"):
+                st.active_lawsuit = row["lawsuit"]
+        return st
+
+
+class BellGSATaxAdapter:
+    """BELL, live (audit 11/24/26). Bell CAD (the tax collector) moved its
+    search to belltx-search.gsacorp.io. Its tax page /tax/<10-digit prop id>
+    is plain HTTP, no captcha, and lists every year with a "Pay $X" button
+    "as of" today: penalty, interest and attorney fees included, payment-plan
+    payments credited. The bot had been posting the 7/17 condensed roll
+    (BASE TAX ONLY): lead 7047 read $5,080.56 while the county's pay buttons
+    total $7,868.92.
+
+    THE HEADER: the page's "Balance / Currently Due" header did not match the
+    sum of its own per-year pay buttons on any of the 4 accounts checked
+    (53816: header $7,588.55, buttons $7,868.92). The buttons are what the
+    county charges if you pay today, so they are the figure used.
+
+    LIMITATION: the page shows amount paid per year but no payment dates or
+    payers, so payments_available=False (same as Caldwell).
+    """
+
+    BASE = "https://belltx-search.gsacorp.io"
+    _PAY_RE = re.compile(r'<button[^>]*name="amount"[^>]*>\s*Pay \$([\d,]+\.\d{2})\s*</button>')
+
+    def __init__(self, county: str = "BELL", slug=None, session=None):
+        import requests
+        self.county = county
+        self.s = session or requests.Session()
+        self.s.headers.update({"User-Agent": ca.UA,
+                               "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
+                               "Accept-Language": "en-US,en;q=0.9"})
+
+    def find_account(self, *, owner: str = "", address: str = "") -> list[dict]:
+        return BellRollAdapter("BELL").find_account(owner=owner, address=address)
+
+    def lookup(self, account: str) -> TaxStatus:
+        import time
+        import requests
+        digits = re.sub(r"\D", "", str(account or ""))
+        st = TaxStatus(county=self.county, account=digits.lstrip("0") or str(account),
+                       payments_available=False,
+                       source_name="County Appraisal District tax office")
+        if not digits:
+            st.error = f"'{account}' is not a Bell CAD property id"
+            return st
+        pid = f"{int(digits):010d}"
+        st.source_url = f"{self.BASE}/tax/{pid}"
+        r = None
+        for attempt in range(2):
+            try:
+                r = self.s.get(st.source_url, timeout=60)
+                time.sleep(ca.REQUEST_DELAY_SEC)
+                break
+            except requests.RequestException as e:
+                st.error = f"detail request failed: {type(e).__name__}"
+                if attempt == 0:
+                    time.sleep(10)
+        if r is None:
+            return st
+        if r.status_code != 200:
+            st.error = f"Bell tax page HTTP {r.status_code}"
+            return st
+        html = r.text
+        if pid not in html or "All balances are as of" not in html \
+                or "Account Summary" not in html:
+            st.error = f"no Bell tax account page for {pid}"
+            return st
+        st.error = None
+        st.total_due = round(sum(_money(a) or 0.0 for a in self._PAY_RE.findall(html)), 2)
+        t = ca._clean(html)
+        mo = re.search(r"Owners\s+(.*?)\s+Account Summary", t)
+        if mo:
+            st.owner = mo.group(1).strip()[:120]
+        ml = re.search(r"Location\s+(.*?)\s+Balance\s", t)
+        if ml:
+            st.site_address = ml.group(1).strip()[:120]
+        st.verified = True
+        st.verified_at = datetime.now(timezone.utc).isoformat()
+        return st
+
+
 BULK_COUNTIES = {
-    "BELL": (BellRollAdapter, None),
-    "TAYLOR": (TaylorRollAdapter, None),
+    "BELL": (BellGSATaxAdapter, None),
+    "TAYLOR": (TaylorCADLiveAdapter, None),
 }
 
 # The live registry is ACT_COUNTIES and get_adapter() reads it, so registering

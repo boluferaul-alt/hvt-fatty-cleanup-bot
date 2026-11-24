@@ -112,16 +112,27 @@ class CameronLiveAdapter:
             return st
 
         total = 0.0
-        # Current-year rows: "2025 $base $pen $fees $total"
+        # Current-year rows: "2026 $base $pen $fees $total". Oct-Jan the county
+        # prints an early-pay DISCOUNT in parentheses: "2026 $1,817.93
+        # ($15.07) $0.00 $1,802.86". The old pattern had no room for the
+        # parentheses, so the whole current-year bill vanished from the total:
+        # audit 11/24/26, Hensz posted $8,505.61 while the county said
+        # $10,308.47 due today ($1,802.86 for 2026 + $8,505.61 delinquent).
+        amt = rf"\(?{_MONEY}\)?"
         cur = re.search(r"TAXES DUE - AS OF.*?(?=DELINQUENT TAXES DUE|$)", t)
         if cur:
-            for row in re.finditer(rf"\b(\d{{4}}) ({_MONEY}) ({_MONEY}) ({_MONEY}) ({_MONEY})",
-                                   cur.group(0)):
-                total += _m(row.group(5))
+            rows = list(re.finditer(rf"\b(\d{{4}}) ({amt}) ({amt}) ({amt}) ({amt})",
+                                    cur.group(0)))
+            for row in rows:
+                total += _m(row.group(5).strip("()"))
+            if not rows and re.search(r"\b20\d\d \(?-?\$", cur.group(0)):
+                st.error = (f"Cameron current-year taxes for {acct} are on the page "
+                            f"but could not be read")
+                return st
         # Prior-year delinquent summary row: 4 amounts, last is the total.
-        dq = re.search(rf"DELINQUENT TAXES DUE - AS OF.*?({_MONEY}) ({_MONEY}) ({_MONEY}) ({_MONEY})", t)
+        dq = re.search(rf"DELINQUENT TAXES DUE - AS OF.*?({amt}) ({amt}) ({amt}) ({amt})", t)
         if dq:
-            total += _m(dq.group(4))
+            total += _m(dq.group(4).strip("()"))
         st.total_due = round(total, 2)
 
         mo = re.search(r"Legal Description (\d{12,}) (.*?) (\d+ .*?, TX|P ?O BOX)", t)
