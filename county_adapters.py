@@ -1167,11 +1167,21 @@ class HarrisTaxAdapter:
       * current    -> "Total Amount Due For <Month YYYY>: $0.00"
     Reading only one of them silently mis-reads half the book.
 
-    LIMITATION: the receipts route does not expose dated payments with payer
-    names, so payments_available=False — balance only, same as Caldwell /
-    San Jacinto / Liberty. Never say "no payments on record" for Harris, and
-    never fill the gap from the researcher note.
+    BALANCE (fixed 11/24/26): when the statement carries BOTH layouts, the
+    current one ("Total Amount Due For <Month>") is the real net figure: it
+    nets out payment-plan payments. The delinquent "Total Due >>>" table did
+    not, and on 11/21 it put $20,391.38 on 8910 Vinearbor while the county's
+    own pay site said $14,930.26. So the current total wins whenever present.
+
+    PAYMENTS (11/24/26): /Property/Receipt lists every receipt and
+    /Property/FullReceipt gives its date and "Total Paid", so Harris DOES
+    publish dated payments. The payer is not published (only a channel such
+    as web, phone card or lockbox), so payer reads "payer not published".
     """
+
+    PAYER_UNKNOWN = "payer not published"
+    # Receipts older than this are not fetched (one extra request each).
+    RECEIPT_DAYS = 400
 
     BASE = "https://www.hctax.net"
     WARM = "/Property/ViewStatementReceipts"
@@ -1316,7 +1326,7 @@ class HarrisTaxAdapter:
         t = re.sub(r"(\|\s*)+", "|", t)
         t = t.replace("&amp;", "&").replace("&nbsp;", " ")
 
-        m = self._DELINQ_RE.search(t) or self._CURRENT_RE.search(t)
+        m = self._CURRENT_RE.search(t) or self._DELINQ_RE.search(t)
         if not m and re.search(r"Taxes Under \(Suit, Judgment or Bankruptcy\)", t):
             st.error = (f"Harris tax office flags account {acct} 'Taxes Under (Suit, Judgment or "
                         f"Bankruptcy)', balance only by phone 713-274-8000")
@@ -1340,7 +1350,54 @@ class HarrisTaxAdapter:
             st.site_address = re.sub(r"\s+", " ", ma.group(1)).strip()[:120]
         st.verified = True
         st.verified_at = datetime.now(timezone.utc).isoformat()
+        st.payments_available = self._receipts(token, st)
         return st
+
+    _LOAD_RE = re.compile(r"FullReceipt\?Account=' \+ '([^']+)' \+ '&Year=' \+ '(\d{4})' \+ "
+                          r"'&Remit=' \+ (\d+) \+ '&Check=' \+ '([^']*)'")
+    _RDATE_RE = re.compile(r"Receipt Date:\s*\|?\s*(\d{1,2})/(\d{1,2})/(\d{4})")
+    _RPAID_RE = re.compile(r"Total Paid\|[^|]*\|[^|]*\|[^|]*\|\$?([\d,]+\.\d{2})")
+
+    def _receipts(self, token: str, st: TaxStatus) -> bool:
+        """Fill st.payments from the county's receipts, newest first. Returns
+        True only when the receipt list was read, so "no payments on record"
+        is never said off a failed request."""
+        try:
+            r = self.s.get(f"{self.BASE}/Property/Receipt",
+                           params={"account": token, "T": "CurrAccount"}, timeout=30)
+            time.sleep(REQUEST_DELAY_SEC)
+        except requests.RequestException:
+            return False
+        if r.status_code != 200 or "Tax Receipts" not in r.text:
+            return False
+        seen = set()
+        loads = []
+        for acct_tok, year, remit, check in self._LOAD_RE.findall(r.text):
+            if remit not in seen:
+                seen.add(remit)
+                loads.append((acct_tok, year, remit, check))
+        # Remit sequence numbers rise over time, so the highest is the newest.
+        loads.sort(key=lambda x: int(x[2]), reverse=True)
+        today = datetime.now(timezone.utc).date()
+        for acct_tok, year, remit, check in loads[:6]:
+            try:
+                f = self.s.get(f"{self.BASE}/Property/FullReceipt",
+                               params={"Account": acct_tok, "Year": year, "Remit": remit,
+                                       "Check": requests.utils.unquote(check)}, timeout=30)
+                time.sleep(REQUEST_DELAY_SEC)
+            except requests.RequestException:
+                break
+            ft = re.sub(r"(?s)<[^>]+>", "|", f.text)
+            ft = re.sub(r"(\|\s*)+", "|", ft)
+            md, mp = self._RDATE_RE.search(ft), self._RPAID_RE.search(ft)
+            if not (md and mp):
+                continue
+            iso = f"{md.group(3)}-{int(md.group(1)):02d}-{int(md.group(2)):02d}"
+            st.payments.append(Payment(date=iso, amount=_money(mp.group(1)), tax_year=year,
+                                       kind="Payment", payer=self.PAYER_UNKNOWN))
+            if (today - date.fromisoformat(iso)).days > self.RECEIPT_DAYS:
+                break           # older than anything a note needs
+        return True
 
 
 # --- registry -------------------------------------------------------------
