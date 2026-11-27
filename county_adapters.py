@@ -109,8 +109,8 @@ class TaxStatus:
         return out
 
 
-_DEFERRAL = re.compile(r"(?:account|property)\s+has\s+a\s+(?:tax\s+)?deferral|TAX\s+DEFERRAL|"
-                       r"DEFERRED\s*\(\s*(?:OVER\s*65|65|DISAB)", re.I)
+_DEFERRAL = re.compile(r"(?:account|property)\s+has\s+a\s+(?:tax\s+)?deferral|\bTAX\s+DEFERRAL\b|"
+                       r"\bDEFERRED\s*\(\s*(?:OVER\s*65|65|DISAB)", re.I)
 
 
 def has_deferral(text: str) -> bool:
