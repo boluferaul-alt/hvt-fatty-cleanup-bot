@@ -90,6 +90,11 @@ class TaxStatus:
     # Raul 11/27/26: "This account has a deferral" (over-65 / disabled deferral) on the county page.
     # The county cannot sell while it stands, so the CRM marks it and grades the lead down.
     deferral: bool = False
+    # Counties that publish only a total paid per tax YEAR, no dates or payer (Cameron): [(year, total)].
+    # Reported as-is; never turned into a "last 12 months" figure (Raul 11/27/26: "don't make anything up").
+    paid_by_year: list = field(default_factory=list)
+    # Prior tax years still owing, when the county publishes a by-year report (ACT). None = unknown.
+    years_behind: Optional[int] = None
 
     def real_payments(self) -> list[Payment]:
         """Actual money in, newest first. Excludes transfers and reversals."""
@@ -232,6 +237,24 @@ class ACTAdapter:
         if not self._primed:
             self.s.get(f"{self.base}/index.jsp", timeout=30)
             self._primed = True
+
+    _YEAR_ROW = re.compile(r"\b(20\d\d|19\d\d) \$[\d,]+\.\d{2} \$[\d,]+\.\d{2} \$([\d,]+\.\d{2})")
+
+    def years_behind(self, account: str) -> Optional[int]:
+        """Prior tax years still owing, from the county's own "Taxes Due Detail by Year" report (Raul
+        11/27/26: 11 El Paso leads had no years behind). None when the report can't be read, so an
+        unknown never reads as 0."""
+        try:
+            r = self.s.get(f"{self.base}/reports/taxbyyear.jsp", params={"can": account, "ownerno": "0"},
+                           timeout=30)
+            time.sleep(REQUEST_DELAY_SEC)
+        except requests.RequestException:
+            return None
+        rows = [(int(y), _money(t)) for y, t in self._YEAR_ROW.findall(_clean(r.text))]
+        if r.status_code != 200 or not rows:
+            return None
+        current = max(y for y, _ in rows)
+        return len({y for y, t in rows if y < current and (t or 0) > 0})
 
     def _field(self, text: str, label: str) -> str:
         m = re.search(re.escape(label) + r":\s*(.*?)(?=\s+(?:" + self._LABELS + r")\b:|$)", text)
@@ -1468,6 +1491,10 @@ class HarrisTaxAdapter:
 # county name (as it appears on the Lofty note) -> (adapter class, slug)
 ACT_COUNTIES = {
     "GALVESTON":  (ACTAdapter, "galveston"),
+    # Raul 11/27/26 sweep: 15 San Patricio and 7 Ellis leads had no live check. Both run ACT, no
+    # captcha; verified live on 3 and 4 leads (Ellis 164850 Ratliff reads $0, paid in full).
+    "SAN PATRICIO": (ACTAdapter, "sanpatricio"),
+    "ELLIS":      (ACTModernAdapter, "ellis"),
     "FORT BEND":  (ACTAdapter, "fbc"),
     "MONTGOMERY": (ACTModernAdapter, "montgomery"),
     "JEFFERSON":  (ACTAdapter, "jefferson"),

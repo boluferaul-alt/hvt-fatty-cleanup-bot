@@ -139,6 +139,17 @@ class CameronLiveAdapter:
         if mo:
             st.owner = mo.group(2).strip()[:120]
         st.account = acct
+        # Raul 11/27/26: "see like was there anything paid last year, the year before". The county's
+        # payment history is a total per tax year with no dates or payer: report it exactly so.
+        try:
+            h = self.s.get(f"{ETAX}/faces/showPaymentHistory.jsp?number={acct}", timeout=30)
+            time.sleep(REQUEST_DELAY_SEC)
+            ht = _text(h.text)
+            block = ht.split("PAYMENT HISTORY", 2)[-1]
+            st.paid_by_year = [(y, _m(tot)) for y, tot in
+                               re.findall(rf"\b(20\d\d) {_MONEY} -?{_MONEY} -?{_MONEY} ({_MONEY})", block)]
+        except requests.RequestException:
+            pass
         st.verified = True
         st.verified_at = datetime.now(timezone.utc).isoformat()
         return st

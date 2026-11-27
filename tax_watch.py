@@ -278,7 +278,7 @@ def build_note(status, payments, today_str: str) -> str:
             total = sum(p.amount for p in payments)
             note += (f" HEADS UP: active payment plan - {len(payments)} payments totaling "
                      f"${total:,.2f} in the window (owner is paying it down).")
-        return note + year_line(status) + deferral_line(status) + lawsuit + src
+        return note + year_line(status) + by_year_line(status) + years_line(status) + deferral_line(status) + lawsuit + src
 
     # Nothing paid in the window.
     if status.total_due is not None and status.total_due <= 0:
@@ -296,7 +296,7 @@ def build_note(status, payments, today_str: str) -> str:
     else:
         # County publishes the balance but not a dated payment history.
         note += " (Payment history not published by this county.)"
-    return note + year_line(status) + deferral_line(status) + lawsuit + src
+    return note + year_line(status) + by_year_line(status) + years_line(status) + deferral_line(status) + lawsuit + src
 
 
 def _net_payments(status) -> list:
@@ -314,6 +314,22 @@ def _net_payments(status) -> list:
                 pos.pop(i)
                 break
     return [p for p in pos if p.amount >= MIN_PAYMENT]
+
+
+def years_line(status) -> str:
+    """The CRM reads "Years behind: N" onto the lead's years delinquent (tax_line.py)."""
+    n = getattr(status, "years_behind", None)
+    return f" Years behind: {n}." if n is not None else ""
+
+
+def by_year_line(status) -> str:
+    """Cameron-style history: totals per tax year, no dates, no payer. Stated exactly as the county gives
+    it and never turned into a "last 12 months" figure (Raul 11/27/26: "don't make anything up")."""
+    rows = [(y, t) for y, t in getattr(status, "paid_by_year", []) if t > 0][:3]
+    if not rows:
+        return ""
+    return (" Paid by tax year (county shows no dates or payer): "
+            + ", ".join(f"{y} ${t:,.2f}" for y, t in rows) + ".")
 
 
 def deferral_line(status) -> str:
@@ -744,6 +760,8 @@ def process(client, lead, stage_name, lookback, dry_run, cache, posted, today_st
     cache[str(lead_id)] = account          # learned/confirmed
     row["account"], row["how_found"] = account, how
     row["balance"] = status.total_due
+    if hasattr(adapter, "years_behind") and getattr(status, "years_behind", None) is None:
+        status.years_behind = adapter.years_behind(status.account or account)
 
     # Notes from a CSV export are a SNAPSHOT — they can't contain a note
     # posted after the export, so a duplicate check against them would miss it
