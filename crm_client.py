@@ -21,6 +21,11 @@ CRM_STAGES = {
     "hot": "HOT Occupied/Alive",
     "nurture": "Nurture",
     "ddoffer": "DD Offer",
+    "second": "Second Voice",
+    "engaged": "Engaged",
+    "web": "Website Leads",
+    "vaulthvt": "Vault HVT/Fatty",
+    "vaulthot": "Vault Hot Occ Alive",
 }
 
 

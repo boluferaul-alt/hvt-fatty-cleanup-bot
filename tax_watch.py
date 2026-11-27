@@ -80,7 +80,19 @@ STAGES = {
     # Griffin, 8/23) — an offer in flight is exactly when a surprise tax
     # payment matters most.
     "ddoffer": int(os.getenv("STAGE_DD_OFFER", "606233")),
+    # Raul 11/27/26: every stage a rep calls, and the HVT/Fatty vault (George Roemer Estate, lead
+    # 5420, sat there with $14,165 "on the county roll" while Michelle Roemer paid it down to $8,267).
+    # CRM-only stages: no Lofty id behind them.
+    "second": 0,
+    "engaged": 0,
+    "web": 0,
+    "vaulthvt": 0,
+    "vaulthot": 0,
 }
+
+# Raul 11/27/26: "who has paid taxes in the last 12 months and who hasn't" - every note carries the
+# county's own 12-month payment record so the CRM's $500 rule (paid $500+ = C) can read it.
+YEAR_DAYS = 365
 
 # Payments below this are rounding/fee noise, not a signal worth a note on the
 # lead (Auzston's ledger carries a $1.81 line alongside his real $599.63).
@@ -266,7 +278,7 @@ def build_note(status, payments, today_str: str) -> str:
             total = sum(p.amount for p in payments)
             note += (f" HEADS UP: active payment plan - {len(payments)} payments totaling "
                      f"${total:,.2f} in the window (owner is paying it down).")
-        return note + lawsuit + src
+        return note + year_line(status) + deferral_line(status) + lawsuit + src
 
     # Nothing paid in the window.
     if status.total_due is not None and status.total_due <= 0:
@@ -284,7 +296,45 @@ def build_note(status, payments, today_str: str) -> str:
     else:
         # County publishes the balance but not a dated payment history.
         note += " (Payment history not published by this county.)"
-    return note + lawsuit + src
+    return note + year_line(status) + deferral_line(status) + lawsuit + src
+
+
+def _net_payments(status) -> list:
+    """Real payments in the last 12 months, newest first. A reversal (negative line) cancels one
+    payment of the same amount on or before its date: Fort Bend shows Michelle Roemer's $510 entered,
+    reversed and re-entered three times on 10/22/26 for one real $510."""
+    from datetime import date as _d
+    today = _d.today()
+    rows = [p for p in status.payments if p.kind == "Payment" and p.days_ago(today) is not None
+            and p.days_ago(today) <= YEAR_DAYS]
+    pos = sorted([p for p in rows if p.amount > 0], key=lambda p: p.date or "", reverse=True)
+    for r in [p for p in rows if p.amount < 0]:
+        for i, p in enumerate(pos):
+            if abs(p.amount + r.amount) < 0.01 and (p.date or "") <= (r.date or ""):
+                pos.pop(i)
+                break
+    return [p for p in pos if p.amount >= MIN_PAYMENT]
+
+
+def deferral_line(status) -> str:
+    """The CRM reads this exact wording onto the lead's tax deferral flag (tax_notes.py)."""
+    return " DEFERRAL: this account has a tax deferral (county site)." if getattr(status, "deferral", False) else ""
+
+
+def year_line(status) -> str:
+    """ Last 12 months: $X paid in N payments, most recent $Y on M/D/YY by PAYER (payment plan).
+    or Last 12 months: no payments. Empty when the county publishes no payment history, so an
+    unknown never reads as "no payments". The CRM parses this exact wording (tax_notes.py)."""
+    if not getattr(status, "payments_available", True):
+        return ""
+    paid = _net_payments(status)
+    if not paid:
+        return " Last 12 months: no payments."
+    newest = paid[0]
+    plan = " (payment plan)" if len({p.date for p in paid}) >= 3 else ""
+    return (f" Last 12 months: ${sum(p.amount for p in paid):,.2f} paid in {len(paid)} payment"
+            f"{'s' if len(paid) != 1 else ''}, most recent ${newest.amount:,.2f} on "
+            f"{_fmt_when(newest.date)} by {newest.payer.strip() or 'payer not published'}{plan}.")
 
 
 def resolve_and_lookup(adapter, parsed, cache: dict, lead_id: str):

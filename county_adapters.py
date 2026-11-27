@@ -87,6 +87,9 @@ class TaxStatus:
     payments_available: bool = True
     # How to name the source in the posted note (defaults to the tax office).
     source_name: str = "County Tax Office"
+    # Raul 11/27/26: "This account has a deferral" (over-65 / disabled deferral) on the county page.
+    # The county cannot sell while it stands, so the CRM marks it and grades the lead down.
+    deferral: bool = False
 
     def real_payments(self) -> list[Payment]:
         """Actual money in, newest first. Excludes transfers and reversals."""
@@ -104,6 +107,15 @@ class TaxStatus:
             if ago is not None and ago <= days:
                 out.append(p)
         return out
+
+
+_DEFERRAL = re.compile(r"(?:account|property)\s+has\s+a\s+(?:tax\s+)?deferral|TAX\s+DEFERRAL|"
+                       r"DEFERRED\s*\(\s*(?:OVER\s*65|65|DISAB)", re.I)
+
+
+def has_deferral(text: str) -> bool:
+    """The county's own page says the taxes are deferred (Fort Bend: "This account has a deferral.")."""
+    return bool(_DEFERRAL.search(text or ""))
 
 
 def _clean(html: str) -> str:
@@ -316,6 +328,7 @@ class ACTAdapter:
             return st
 
         st.payments = self._payments(account)
+        st.deferral = has_deferral(text)
         st.verified = True
         st.verified_at = datetime.now(timezone.utc).isoformat()
         return st
@@ -443,6 +456,7 @@ class ACTModernAdapter(ACTAdapter):
             st.error = "could not read 'Total Amount Due' from the live page"
             return st
         st.payments = self._payments(account)
+        st.deferral = has_deferral(text)
         st.verified = True
         st.verified_at = datetime.now(timezone.utc).isoformat()
         return st
@@ -1397,6 +1411,7 @@ class HarrisTaxAdapter:
         ma = re.search(r"\|(\d+ [A-Z0-9][^|]{3,40})\|LT ", t)
         if ma:
             st.site_address = re.sub(r"\s+", " ", ma.group(1)).strip()[:120]
+        st.deferral = has_deferral(t)
         st.verified = True
         st.verified_at = datetime.now(timezone.utc).isoformat()
         st.payments_available = self._receipts(token, st)
