@@ -62,10 +62,12 @@ class Payment:
         if not self.date:
             return None
         try:
-            return ((today or datetime.now(timezone.utc).date())
-                    - date.fromisoformat(self.date)).days
+            ago = ((today or datetime.now(timezone.utc).date()) - date.fromisoformat(self.date)).days
         except ValueError:
             return None
+        # 12/5/26: Ellis prints old receipts as 1/1/99, which came through as 9999-01-01; a future date
+        # read as "paid this week" and put 5 leads on the PAID list. A date ahead of today is unknown.
+        return ago if ago >= 0 else None
 
 
 @dataclass
@@ -125,6 +127,11 @@ def has_deferral(text: str) -> bool:
 
 def _clean(html: str) -> str:
     html = re.sub(r"(?is)<(script|style).*?</\1>", " ", html)
+    # 12/5/26: the newer ACT skin (Ector, Montgomery, Ellis) ships every account banner in the page and
+    # hides the ones that don't apply with data-if="false" - "This account has a deferral." among them.
+    # Read as text, 374 leads were flagged with a deferral they don't have. Hidden blocks are dropped.
+    html = re.sub(r"(?is)<template\b.*?</template>", " ", html)
+    html = re.sub(r'(?is)<div\b[^>]*data-if="false"[^>]*>[^<]*</div>', " ", html)
     html = re.sub(r"(?s)<!--.*?-->", " ", html)
     text = re.sub(r"(?s)<[^>]+>", " ", html)
     text = text.replace("&nbsp;", " ").replace("&amp;", "&")
