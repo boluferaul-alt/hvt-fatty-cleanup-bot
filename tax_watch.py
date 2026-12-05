@@ -892,30 +892,61 @@ def main():
 
     rows = []
     done_ids = set()
+    work = []                                   # (stage name, lead), each lead once
     for sid, leads in buckets.items():
-        stage_name = stage_ids[sid]
-        kept = 0
         for lead in leads:
             lid = lead.get("leadId")
             if lid is not None and lid in done_ids:
                 continue          # never check/post the same lead twice in one run
             done_ids.add(lid)
-            if a.limit and kept >= a.limit:
-                break
-            try:
-                row = process(client, lead, stage_name, a.lookback, a.dry_run,
-                              cache, posted, today_str, only=only,
-                              restate_days=a.restate_days)
-            except Exception as e:  # noqa: BLE001
-                row = {"lead_id": lead.get("leadId"), "name": "", "pipeline": stage_name,
-                       "county": "", "status": BLOCKED, "reason": f"exception: {e}"}
-            if row.get("skipped"):
-                continue          # filtered-out county: not part of this run at all
-            kept += 1
-            rows.append(row)
-            flag = {VERIFIED_PAID: "PAID ", VERIFIED_UNPAID: "UNPAID",
-                    VERIFIED_NOPAY: "skip ", BLOCKED: "BLOCK"}[row["status"]]
-            print(f"  [{flag}] {str(row['name'])[:26]:28s} {row['county'][:10]:11s} {row['reason'][:66]}")
+            work.append((stage_ids[sid], lead))
+
+    def one(stage_name, lead):
+        try:
+            return process(client, lead, stage_name, a.lookback, a.dry_run, cache, posted, today_str,
+                           only=only, restate_days=a.restate_days)
+        except Exception as e:  # noqa: BLE001
+            return {"lead_id": lead.get("leadId"), "name": "", "pipeline": stage_name,
+                    "county": "", "status": BLOCKED, "reason": f"exception: {e}"}
+
+    def keep(row):
+        if row.get("skipped"):
+            return False          # filtered-out county: not part of this run at all
+        rows.append(row)
+        flag = {VERIFIED_PAID: "PAID ", VERIFIED_UNPAID: "UNPAID",
+                VERIFIED_NOPAY: "skip ", BLOCKED: "BLOCK"}[row["status"]]
+        print(f"  [{flag}] {str(row['name'])[:26]:28s} {row['county'][:10]:11s} {row['reason'][:66]}")
+        return True
+
+    if a.limit:
+        kept = Counter()                        # --limit is per stage, a testing aid: keep it simple
+        for stage_name, lead in work:
+            if kept[stage_name] < a.limit and keep(one(stage_name, lead)):
+                kept[stage_name] += 1
+    else:
+        # Raul 12/5/26: the 11/28 run took 7 hours and 12/5 over 8 once the vaults and rep stages joined
+        # (~2,800 leads), one lead at a time. Each county is its own website, so the counties run side by
+        # side: one worker per county, and inside a county still one request at a time, exactly as polite
+        # to each site as before. Harris (the biggest) sets the pace now, not the sum of all of them.
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Lock
+        groups = defaultdict(list)
+        for stage_name, lead in work:
+            county = ((lead.get("leadPropertyList") or [{}])[0].get("county") or "").strip().upper()
+            groups[canonical_county(county) or "?"].append((stage_name, lead))
+        out = Lock()
+
+        def run_county(items):
+            for stage_name, lead in items:
+                row = one(stage_name, lead)
+                with out:
+                    keep(row)
+
+        workers = int(os.getenv("TAX_WATCH_WORKERS", "8"))
+        print(f"{len(work)} leads across {len(groups)} counties, {workers} at a time")
+        with ThreadPoolExecutor(workers) as ex:
+            # biggest counties first so the long ones start right away
+            list(ex.map(run_county, sorted(groups.values(), key=len, reverse=True)))
 
     _save(ACCOUNT_CACHE, cache)
     if not a.dry_run:
