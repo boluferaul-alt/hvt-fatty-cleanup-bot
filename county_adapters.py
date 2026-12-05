@@ -100,8 +100,10 @@ class TaxStatus:
 
     def real_payments(self) -> list[Payment]:
         """Actual money in, newest first. Excludes transfers and reversals."""
-        return sorted([p for p in self.payments if p.kind == "Payment" and p.amount > 0],
-                      key=lambda p: p.date or "", reverse=True)
+        # A placeholder date (Ellis 1/1/99 -> 9999-01-01) is not "the newest" payment: it sorts last.
+        def key(p):
+            return (p.days_ago() is not None, p.date or "")
+        return sorted([p for p in self.payments if p.kind == "Payment" and p.amount > 0], key=key, reverse=True)
 
     def last_payment(self) -> Optional[Payment]:
         r = self.real_payments()
