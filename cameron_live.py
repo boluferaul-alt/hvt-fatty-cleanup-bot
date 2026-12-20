@@ -100,16 +100,27 @@ class CameronLiveAdapter:
             st.error = f"Property Id {account} not found on the Cameron CAD"
             return st
         st.source_url = f"{ETAX}/faces/accounts?account={acct}&view=search&mode=std"
-        try:
-            r = self.s.get(st.source_url, timeout=30)
-            time.sleep(REQUEST_DELAY_SEC)
-        except requests.RequestException as e:
-            st.error = f"tax office request failed: {type(e).__name__}"
+        # 12/19/26: 90 of 107 Cameron leads failed on Render with this account page empty, while the same
+        # accounts read fine from the laptop and 17 still read on Render: the site drops some requests
+        # under load. Wait and ask again (20s, then 60s) before calling it blocked.
+        r, t = None, ""
+        for wait in (0, 20, 60):
+            if wait:
+                time.sleep(wait)
+            try:
+                r = self.s.get(st.source_url, timeout=45)
+                time.sleep(REQUEST_DELAY_SEC)
+            except requests.RequestException as e:
+                st.error = f"tax office request failed: {type(e).__name__}"
+                continue
+            t = _text(r.text)
+            if r.status_code == 200 and "OWNERSHIP INFORMATION" in t and acct in t:
+                break
+        if r is None or r.status_code != 200 or "OWNERSHIP INFORMATION" not in t or acct not in t:
+            st.error = (f"no Cameron tax account page for {acct}"
+                        + (f" (HTTP {r.status_code})" if r is not None and r.status_code != 200 else ""))
             return st
-        t = _text(r.text)
-        if r.status_code != 200 or "OWNERSHIP INFORMATION" not in t or acct not in t:
-            st.error = f"no Cameron tax account page for {acct}"
-            return st
+        st.error = None
 
         total = 0.0
         # Current-year rows: "2026 $base $pen $fees $total". Oct-Jan the county

@@ -1001,6 +1001,11 @@ class TylerProxyTAdapter:
                        payments_available=False)
         # A Lofty note may carry the dashed parcel number (0014-000-0770)
         # instead of the QuickRefID (R40257); resolve it via search.
+        # 12/19/26: a bare CAD id (77712) stopped matching in the site's search; the same property is
+        # R77712, its QuickRefID. 30 San Jacinto leads were stuck on this.
+        if acct.isdigit():
+            acct = f"R{acct}"
+            st.account = acct
         if not re.match(r"^[A-Z]\d+$", acct, re.I):
             hits = self._search(acct)
             if not hits:
