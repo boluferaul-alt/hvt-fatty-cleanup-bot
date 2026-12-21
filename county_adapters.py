@@ -97,6 +97,9 @@ class TaxStatus:
     paid_by_year: list = field(default_factory=list)
     # Prior tax years still owing, when the county publishes a by-year report (ACT). None = unknown.
     years_behind: Optional[int] = None
+    # Raul 12/21/26 (lead 380, Aldine ISD $9,089.03 missed): taxing units on the appraisal
+    # district's list that this county bill does not collect. None = not checked.
+    other_units: Optional[list] = None
 
     def real_payments(self) -> list[Payment]:
         """Actual money in, newest first. Excludes transfers and reversals."""
@@ -1246,6 +1249,9 @@ class PropertyTaxPaymentsAdapter:
         return st
 
 
+UNITS_UNKNOWN = "school district or MUD if any (could not compare with the appraisal district list this week)"
+
+
 class HarrisTaxAdapter:
     """HARRIS — www.hctax.net. Cracked 2026-09-06.
 
@@ -1449,10 +1455,32 @@ class HarrisTaxAdapter:
         if ma:
             st.site_address = re.sub(r"\s+", " ", ma.group(1)).strip()[:120]
         st.deferral = has_deferral(t)
+        st.other_units = self._other_units(acct, t)
         st.verified = True
         st.verified_at = datetime.now(timezone.utc).isoformat()
         st.payments_available = self._receipts(token, st)
         return st
+
+    _UNIT_RATE_RE = re.compile(r"\|(\d\.\d{6})\|\$[\d,]+\.\d{2}")
+
+    @classmethod
+    def collected_rates(cls, t: str) -> set:
+        """Tax rates of the units the HCTO statement bills (its 'Taxing Jurisdiction' table)."""
+        i = t.find("Taxing Jurisdiction")
+        if i < 0:
+            return set()
+        j = t.find("|Total", i)
+        return {round(float(r), 6) for r in cls._UNIT_RATE_RE.findall(t[i:j if j > 0 else i + 4000])}
+
+    def _other_units(self, acct: str, t: str):
+        """Units HCAD lists on the account that HCTO does not bill (Aldine ISD on lead 380).
+        When the comparison itself can't be made, that is said too: Raul 12/21/26, never leave a
+        unit out silently."""
+        import other_collectors
+        rates = self.collected_rates(t)
+        if not rates or not other_collectors.load() or not other_collectors.units_for(acct):
+            return [UNITS_UNKNOWN]
+        return other_collectors.separate_units(acct, rates)
 
     _LOAD_RE = re.compile(r"FullReceipt\?Account=' \+ '([^']+)' \+ '&Year=' \+ '(\d{4})' \+ "
                           r"'&Remit=' \+ (\d+) \+ '&Check=' \+ '([^']*)'")

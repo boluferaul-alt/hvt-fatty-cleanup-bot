@@ -278,7 +278,7 @@ def build_note(status, payments, today_str: str) -> str:
             total = sum(p.amount for p in payments)
             note += (f" HEADS UP: active payment plan - {len(payments)} payments totaling "
                      f"${total:,.2f} in the window (owner is paying it down).")
-        return note + year_line(status) + by_year_line(status) + years_line(status) + deferral_line(status) + lawsuit + src
+        return note + year_line(status) + by_year_line(status) + years_line(status) + deferral_line(status) + other_units_line(status) + lawsuit + src
 
     # Nothing paid in the window.
     if status.total_due is not None and status.total_due <= 0:
@@ -296,7 +296,7 @@ def build_note(status, payments, today_str: str) -> str:
     else:
         # County publishes the balance but not a dated payment history.
         note += " (Payment history not published by this county.)"
-    return note + year_line(status) + by_year_line(status) + years_line(status) + deferral_line(status) + lawsuit + src
+    return note + year_line(status) + by_year_line(status) + years_line(status) + deferral_line(status) + other_units_line(status) + lawsuit + src
 
 
 def _net_payments(status) -> list:
@@ -335,6 +335,17 @@ def by_year_line(status) -> str:
 def deferral_line(status) -> str:
     """The CRM reads this exact wording onto the lead's tax deferral flag (tax_notes.py)."""
     return " DEFERRAL: this account has a tax deferral (county site)." if getattr(status, "deferral", False) else ""
+
+
+def other_units_line(status) -> str:
+    """Raul 12/21/26: lead 380 owed Aldine ISD $9,089.03 on top of the $11,372.23 county bill and
+    nobody knew. Every unit the county bill leaves out is named, never dropped. The CRM reads
+    this exact wording onto the taxes bar (app/tax_line.py)."""
+    units = getattr(status, "other_units", None)
+    if not units:
+        return ""
+    return (f" OTHER TAXES NOT CHECKED: {', '.join(units)}. They bill separately from the county "
+            f"tax office, so the balance above leaves them out.")
 
 
 def year_line(status) -> str:
