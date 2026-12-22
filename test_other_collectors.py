@@ -57,4 +57,17 @@ check("the note names the unit the bot could not check",
 st.other_units = None
 check("not checked (None) adds nothing", tw.other_units_line(st) == "")
 
+# Lead 26530: the lead is 2323 Garapan (Harris), its first report is 16626 Alice Foster (Fort Bend).
+def other(report_addr, report_county, addr="2323 GARAPAN ST", county="Harris"):
+    p = tw.ParsedSummary(found=True)
+    p.property_address, p.county = report_addr, report_county
+    return tw.report_for_another_property(p, {"leadPropertyList": [{"streetAddress": addr, "county": county}]})
+
+
+check("a report for another house in another county is not used", other("16626 Alice Foster ST", "FORT BEND"))
+check("same house, or same county, or no house number: the report stands",
+      not other("2323 Garapan St", "FORT BEND") and not other("100 Main St", "HARRIS")
+      and not other("0 Main St", "FORT BEND") and not other("100 Main St", "FORT BEND", addr="GARAPAN ST")
+      and not other("", ""))
+
 sys.exit(1 if fails else 0)

@@ -26,6 +26,7 @@ CRM_STAGES = {
     "web": "Website Leads",
     "vaulthvt": "Vault HVT/Fatty",
     "vaulthot": "Vault Hot Occ Alive",
+    "inventory": "Inventory",
 }
 
 

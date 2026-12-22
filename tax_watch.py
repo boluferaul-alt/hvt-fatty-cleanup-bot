@@ -88,6 +88,9 @@ STAGES = {
     "web": 0,
     "vaulthvt": 0,
     "vaulthot": 0,
+    # 12/21/26: deals under contract. Lead 480 was last checked 11/7 and 26530 never, and Raul wants
+    # the Aldine ISD kind of second bill caught on exactly these before closing.
+    "inventory": 0,
 }
 
 # Raul 11/27/26: "who has paid taxes in the last 12 months and who hasn't" - every note carries the
@@ -681,6 +684,21 @@ def _match_by_address(hits: list[dict], property_address: str) -> list[dict]:
     return [h for h in hits if _norm_addr(h.get("site_address", "")) == exact]
 
 
+def report_for_another_property(parsed, lead) -> bool:
+    """The research report on the lead describes a different house in a different county than the lead.
+
+    Lead 26530 (12/21/26) is 2323 Garapan St, Harris, but the family's first report on it is 16626
+    Alice Foster St, Fort Bend, and the bot posted that parcel's balance and payer. Both the house
+    number AND the county have to disagree: one alone is usually a typo or a mailing address."""
+    prop = (lead.get("leadPropertyList") or [{}])[0] or {}
+    mine, theirs = (re.match(r"\s*(\d+)\b", s or "") for s in
+                    (prop.get("streetAddress"), parsed.property_address))
+    county = canonical_county(prop.get("county") or "")
+    return bool(mine and theirs and int(mine[1]) and int(theirs[1]) and mine[1] != theirs[1]
+                and county and parsed.county and canonical_county(parsed.county) != county
+                and get_adapter(county) is not None)
+
+
 def process(client, lead, stage_name, lookback, dry_run, cache, posted, today_str,
             only: set | None = None, restate_days: int = RESTATE_DAYS):
     lead_id = lead.get("leadId") or lead.get("id")
@@ -691,6 +709,12 @@ def process(client, lead, stage_name, lookback, dry_run, cache, posted, today_st
     # Notes come from the CSV when we have them, else one API call.
     notes = lead.get("_notes") if lead.get("_notes") is not None else client.get_notes(lead_id)
     parsed = parse_lead_summary(notes)
+    if parsed.found and report_for_another_property(parsed, lead):
+        prop = lead["leadPropertyList"][0]
+        parsed = ParsedSummary(found=True)
+        parsed.county, parsed.property_address = prop["county"], prop["streetAddress"]
+        cache.pop(str(lead_id), None)          # learned off the other property's report
+        row["located_by"] = "lead record (report is for another property)"
     if not parsed.found or get_adapter(parsed.county) is None:
         # No summary, or a county we can't map: locate from the lead's own
         # Lofty property address instead of blocking (Raul 9/18: no excuses).
