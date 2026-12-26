@@ -856,9 +856,10 @@ def process(client, lead, stage_name, lookback, dry_run, cache, posted, today_st
 
 
 # Tax sites that refuse Render's servers (Cloudflare 403) but answer Raul's laptop. The
-# laptop task "Tax watch: Liberty + Brazoria + Andrews" covers these every Saturday.
+# laptop task (lofty-tax-watch-sunday) covers these every Saturday. Cameron joined 12/26/26: 0 of 108
+# from Render, fine from the laptop, and its retries alone cost Render 2.5 hours. Raul: "Yes, laptop".
 LAPTOP_ONLY_COUNTIES = {c.strip().upper() for c in os.getenv(
-    "LAPTOP_ONLY_COUNTIES", "LIBERTY,BRAZORIA,ANDREWS").split(",") if c.strip()}
+    "LAPTOP_ONLY_COUNTIES", "LIBERTY,BRAZORIA,ANDREWS,CAMERON").split(",") if c.strip()}
 
 CRM_URL = os.getenv("CRM_URL", "https://dirty-deed-db.onrender.com").rstrip("/")
 # NEVER LOFTY (Raul 2026-10-21): "from now on and forever ... never put Lofty. We don't have Lofty
