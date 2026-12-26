@@ -84,6 +84,25 @@ check("a check from Saturday on counts, an older one or none does not",
 check("a site that is down is told apart from a lead that cannot be matched",
       all(tw.SITE_DOWN.search(x) for x in ("live county check failed: Bell tax page HTTP 202", "county site 403"))
       and not any(tw.SITE_DOWN.search(x) for x in ("no account found on the county portal",
-                  "ambiguous_owner_2_matches", "no live adapter for COLLIN")))
+                  "ambiguous_owner_2_matches", "no live adapter for COLLIN",
+                  "live county check failed: no account record for '266347'",
+                  "live county check failed: property id 176370 matched 0 El Paso tax accounts")))
+
+# A dropped connection is waited out; a real answer (even an error) is not repeated.
+import crm_client, requests
+class Net:
+    def __init__(self, fail): self.fail, self.n = fail, 0
+    def get(self, *a, **k):
+        self.n += 1
+        if self.n <= self.fail: raise requests.ConnectionError("reset")
+        r = requests.Response(); r.status_code = 200; r._content = b'{"ok": 1}'; return r
+real_sleep, crm_client.time.sleep = crm_client.time.sleep, lambda s: None
+cl = crm_client.CrmClient(key="test"); cl.s = Net(2)
+check("two dropped connections, then the answer", cl._get("/x") == {"ok": 1} and cl.s.n == 3)
+cl.s = Net(99)
+try: cl._get("/x"); gave_up = False
+except requests.ConnectionError: gave_up = cl.s.n == 4
+check("gives up after four", gave_up)
+crm_client.time.sleep = real_sleep
 
 sys.exit(1 if fails else 0)

@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import os
 
+import time
+
 import requests
 
 # tax_watch stage key -> the stage name the CRM stores (the old Lofty pipeline names).
@@ -49,7 +51,16 @@ class CrmClient:
         self.lofty_ids: dict[str, str] = {}
 
     def _get(self, path: str, **params):
-        r = self.s.get(f"{self.url}{path}", params=params, timeout=120)
+        # 12/26/26: the laptop's internet blinked mid-run and 1,260 leads failed in a minute. Reading is
+        # safe to repeat, so wait it out (5s, 20s, 60s) before giving up.
+        for wait in (5, 20, 60, None):
+            try:
+                r = self.s.get(f"{self.url}{path}", params=params, timeout=120)
+                break
+            except requests.ConnectionError:
+                if wait is None:
+                    raise
+                time.sleep(wait)
         r.raise_for_status()
         return r.json()
 

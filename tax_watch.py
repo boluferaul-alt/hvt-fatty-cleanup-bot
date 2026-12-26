@@ -702,7 +702,9 @@ def report_for_another_property(parsed, lead) -> bool:
 
 # --stuck (Raul 12/26/26: "on the ones that are stuck ... whenever you see my laptop is open, just start
 # running it"): the laptop retries only the leads the Saturday run did not get to.
-SITE_DOWN = re.compile(r"check failed|\b403\b|challenge|refused|HTTP \d|timed? ?out", re.I)
+# The site answered but does not know this one account (Montgomery, 12/26/26: three of those in a row
+# read as "site down" and 52 good leads were skipped). That is the lead's problem, not the site's.
+SITE_DOWN = re.compile(r"^(?!.*(?:no account record|matched 0|not found on|on hold)).*(?:check failed|\b403\b|challenge|refused|HTTP \d|timed? ?out)", re.I)
 SITE_DOWN_LIMIT = 3          # straight site failures before a county is left alone until the next run
 
 
@@ -976,16 +978,25 @@ def main():
             county = canonical_county(((lead.get("leadPropertyList") or [{}])[0] or {}).get("county") or "")
             if tries.get(str(lead.get("leadId")), "") >= since.isoformat():
                 return {"skipped": True}          # tried this week, stuck for a reason a retry won't fix
+            if only and county and get_adapter(county) is not None and county not in only:
+                return {"skipped": True}          # no need to read the notes of a county we are not doing
+            if sites_down["CRM"] >= 8:
+                return {"lead_id": lead.get("leadId"), "name": lead.get("firstName") or "",
+                        "pipeline": stage_name, "county": county, "status": BLOCKED,
+                        "reason": "not tried: lost the connection to the CRM"}
+            try:
+                if checked_since(client.get_notes(lead.get("leadId")), since):
+                    return {"skipped": True}
+                sites_down["CRM"] = 0
+            except Exception as e:  # noqa: BLE001
+                sites_down["CRM"] += 1
+                return {"lead_id": lead.get("leadId"), "name": "", "pipeline": stage_name,
+                        "county": county, "status": BLOCKED, "reason": f"exception: {e}"}
+            # after the notes, so a lead Render already did is never counted as stuck
             if sites_down[county] >= SITE_DOWN_LIMIT:
                 return {"lead_id": lead.get("leadId"), "name": lead.get("firstName") or "",
                         "pipeline": stage_name, "county": county, "status": BLOCKED,
                         "reason": "not tried: the county site is not answering today"}
-            try:
-                if checked_since(client.get_notes(lead.get("leadId")), since):
-                    return {"skipped": True}
-            except Exception as e:  # noqa: BLE001
-                return {"lead_id": lead.get("leadId"), "name": "", "pipeline": stage_name,
-                        "county": county, "status": BLOCKED, "reason": f"exception: {e}"}
             row = check(stage_name, lead)
             if row.get("skipped"):
                 return row
