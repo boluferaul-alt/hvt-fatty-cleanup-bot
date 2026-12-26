@@ -70,4 +70,20 @@ check("same house, or same county, or no house number: the report stands",
       and not other("0 Main St", "FORT BEND") and not other("100 Main St", "FORT BEND", addr="GARAPAN ST")
       and not other("", ""))
 
+# --stuck: only leads with no check since last Saturday.
+from datetime import date
+sat = tw.last_saturday(date(2026, 12, 29))
+check("last Saturday, and a Saturday is its own", sat == date(2026, 12, 26) == tw.last_saturday(sat)
+      and tw.last_saturday(date(2027, 1, 1)) == sat)
+check("a check from Saturday on counts, an older one or none does not",
+      tw.checked_since([{"content": "TAX UPDATE 12/26/26 - TAXES"}], sat)
+      and tw.checked_since([{"content": "TAX UPDATE 1/1/27 - TAXES"}], sat)
+      and not tw.checked_since([{"content": "TAX UPDATE 12/19/26 - TAXES"}], sat)
+      and not tw.checked_since([{"content": "called about TAX UPDATE 12/27/26"}], sat)
+      and not tw.checked_since([], sat))
+check("a site that is down is told apart from a lead that cannot be matched",
+      all(tw.SITE_DOWN.search(x) for x in ("live county check failed: Bell tax page HTTP 202", "county site 403"))
+      and not any(tw.SITE_DOWN.search(x) for x in ("no account found on the county portal",
+                  "ambiguous_owner_2_matches", "no live adapter for COLLIN")))
+
 sys.exit(1 if fails else 0)

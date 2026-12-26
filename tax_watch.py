@@ -42,7 +42,7 @@ import json
 import os
 import sys
 from collections import Counter, defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -57,6 +57,7 @@ from lead_locator import (lead_property_address, county_for_address,
 STATE_DIR = Path(__file__).parent / "state"
 ACCOUNT_CACHE = STATE_DIR / "account_cache.json"
 POSTED_STATE = STATE_DIR / "posted_payments.json"
+STUCK_TRIES = STATE_DIR / "stuck_tries.json"
 COVERAGE_LOG = STATE_DIR / "coverage.json"
 
 # Lofty exposes no /stages endpoint (every variant 404s), but each lead carries
@@ -699,6 +700,31 @@ def report_for_another_property(parsed, lead) -> bool:
                 and get_adapter(county) is not None)
 
 
+# --stuck (Raul 12/26/26: "on the ones that are stuck ... whenever you see my laptop is open, just start
+# running it"): the laptop retries only the leads the Saturday run did not get to.
+SITE_DOWN = re.compile(r"check failed|\b403\b|challenge|refused|HTTP \d|timed? ?out", re.I)
+SITE_DOWN_LIMIT = 3          # straight site failures before a county is left alone until the next run
+
+
+def last_saturday(today):
+    return today - timedelta(days=(today.weekday() - 5) % 7)
+
+
+def checked_since(notes, since) -> bool:
+    """Does the lead carry a TAX UPDATE dated on or after `since`? The date in the note's own header
+    counts, not when it was saved: a typed school-tax line re-saves an old check."""
+    for n in notes or []:
+        m = re.match(r"\s*TAX UPDATE (\d{1,2})/(\d{1,2})/(\d{2})\b",
+                     re.sub(r"<[^>]+>", "", str(n.get("content") or "")), re.I)
+        if m:
+            try:
+                if datetime(2000 + int(m[3]), int(m[1]), int(m[2])).date() >= since:
+                    return True
+            except ValueError:
+                pass
+    return False
+
+
 def process(client, lead, stage_name, lookback, dry_run, cache, posted, today_str,
             only: set | None = None, restate_days: int = RESTATE_DAYS):
     lead_id = lead.get("leadId") or lead.get("id")
@@ -883,6 +909,8 @@ def main():
     ap.add_argument("--restate-days", type=int, default=RESTATE_DAYS,
                     help="how often to restate an unchanged 'still not paid' note")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--stuck", action="store_true",
+                    help="only leads with no tax check since last Saturday (the laptop catch-up)")
     a = ap.parse_args()
     if not os.getenv("CRM_BOT_API_KEY", "").strip():
         msg = ("tax_watch STOPPED: CRM_BOT_API_KEY is not set, so it cannot reach Raul's CRM. "
@@ -937,7 +965,40 @@ def main():
             done_ids.add(lid)
             work.append((stage_ids[sid], lead))
 
+    tries, since, sites_down = {}, None, Counter()
+    if a.stuck:
+        tries, since = _load(STUCK_TRIES, {}), last_saturday(now.date())
+        if now.weekday() == 5 and now.hour < 16 and not only:
+            only = set(LAPTOP_ONLY_COUNTIES)      # Render is still on its Saturday run: leave it the rest
+
     def one(stage_name, lead):
+        if a.stuck:
+            county = canonical_county(((lead.get("leadPropertyList") or [{}])[0] or {}).get("county") or "")
+            if tries.get(str(lead.get("leadId")), "") >= since.isoformat():
+                return {"skipped": True}          # tried this week, stuck for a reason a retry won't fix
+            if sites_down[county] >= SITE_DOWN_LIMIT:
+                return {"lead_id": lead.get("leadId"), "name": lead.get("firstName") or "",
+                        "pipeline": stage_name, "county": county, "status": BLOCKED,
+                        "reason": "not tried: the county site is not answering today"}
+            try:
+                if checked_since(client.get_notes(lead.get("leadId")), since):
+                    return {"skipped": True}
+            except Exception as e:  # noqa: BLE001
+                return {"lead_id": lead.get("leadId"), "name": "", "pipeline": stage_name,
+                        "county": county, "status": BLOCKED, "reason": f"exception: {e}"}
+            row = check(stage_name, lead)
+            if row.get("skipped"):
+                return row
+            if row["status"] != BLOCKED:
+                sites_down[county] = 0
+            elif SITE_DOWN.search(row["reason"]):
+                sites_down[county] += 1
+            elif not a.dry_run and not row["reason"].startswith(("exception", "live data OK")):
+                tries[str(row["lead_id"])] = now.date().isoformat()
+            return row
+        return check(stage_name, lead)
+
+    def check(stage_name, lead):
         try:
             return process(client, lead, stage_name, a.lookback, a.dry_run, cache, posted, today_str,
                            only=only, restate_days=a.restate_days)
@@ -987,6 +1048,8 @@ def main():
     _save(ACCOUNT_CACHE, cache)
     if not a.dry_run:
         _save(POSTED_STATE, posted)
+        if a.stuck:
+            _save(STUCK_TRIES, tries)
 
     # ---- coverage ledger: what worked, what didn't, per county ----
     by_county = defaultdict(Counter)
@@ -1039,14 +1102,14 @@ def main():
     if counts[BLOCKED]:
         print("BLOCKED leads were NOT guessed from notes. Build the adapter or verify by hand.")
 
-    if not a.dry_run:
+    if not a.dry_run and not a.stuck:          # the daily catch-up reports in Raul's tax chat, not Slack
         post_slack_summary(rows, counts, by_county, stage_ids, today_str)
 
 
 # Why a lead got stuck -> what happens about it. Raul 10/24/26: "how many were checked, how many
 # paid, how many unpaid, how many stuck, and what's your plan to fix the stuck. That's it."
 STUCK_PLANS = [
-    (("403", "challenge", "refused"), "their tax sites block Render; the laptop catch-up checks them Saturday 11am"),
+    (("403", "challenge", "refused"), "their tax sites block Render; the laptop catch-up retries them every day the laptop is open"),
     (("no live adapter",), "no reader for that county's tax site in the tax watch yet"),
     (("ambiguous",), "more than one tax account matches the owner; pick the right one by hand"),
     (("no account found",), "the county site has no account under that name; check the parcel id"),
